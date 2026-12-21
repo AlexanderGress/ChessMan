@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = ["crates/schach-core", "crates/schach-game", "crates/schach-formats", "crates/schach-engine", "crates/schach-update", "crates/schach-chessbase", "crates/schach-explorer", "crates/schach-gui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+shakmaty = "0.30"
+eframe = "0.38"
+egui_extras = { version = "0.38", features = ["svg"] }
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+schach-core = { path = "crates/schach-core" }
+schach-game = { path = "crates/schach-game" }
+schach-formats = { path = "crates/schach-formats" }
+schach-engine = { path = "crates/schach-engine" }
+schach-update = { path = "crates/schach-update" }
+schach-chessbase = { path = "crates/schach-chessbase" }
+schach-explorer = { path = "crates/schach-explorer" }
+# ChessBase-Leser (MIT); alle cbvault-Crates muessen dieselbe Version haben
+cbvault = { version = "=0.7.0", default-features = false }
+cbvault-format = "=0.7.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

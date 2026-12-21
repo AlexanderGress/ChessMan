@@ -1,0 +1,10 @@
+[package]
+name = "schach-core"
+description = "Brett, Zuege und Regeln (duenne Schicht ueber shakmaty)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+shakmaty.workspace = true

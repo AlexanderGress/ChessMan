@@ -1,0 +1,11 @@
+[package]
+name = "schach-formats"
+description = "Dateiformate: PGN lesen/schreiben, Grafik-Kommentare"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+schach-core.workspace = true
+schach-game.workspace = true

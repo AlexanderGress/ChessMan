@@ -1,0 +1,20 @@
+[package]
+name = "schach-explorer"
+description = "Eroeffnungsstatistik: Lichess-Explorer (Masters, Lichess-Spieler) und eigene Datenbanken"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+schach-core.workspace = true
+schach-game.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# Unter Windows SChannel (Zertifikate und Proxy des Systems), sonst OpenSSL.
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }

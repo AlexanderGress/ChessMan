@@ -1,0 +1,19 @@
+[package]
+name = "schach-update"
+description = "Neueste Versionen von Stockfish und Lc0 finden, herunterladen und entpacken"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+# Unter Windows SChannel (Zertifikate und Proxy des Systems), sonst OpenSSL.
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }

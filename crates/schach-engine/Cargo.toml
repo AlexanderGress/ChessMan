@@ -1,0 +1,9 @@
+[package]
+name = "schach-engine"
+description = "Schachengines ueber das UCI-Protokoll steuern (Stockfish, Lc0, ...)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]

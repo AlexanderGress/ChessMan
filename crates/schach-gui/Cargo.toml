@@ -1,0 +1,25 @@
+[package]
+name = "schach-gui"
+description = "Desktop-Oberflaeche"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ChessMan"
+path = "src/main.rs"
+
+[dependencies]
+schach-core.workspace = true
+schach-game.workspace = true
+eframe.workspace = true
+egui_extras.workspace = true
+schach-formats.workspace = true
+rfd.workspace = true
+schach-engine.workspace = true
+serde.workspace = true
+toml.workspace = true
+schach-update.workspace = true
+schach-chessbase.workspace = true
+schach-explorer.workspace = true

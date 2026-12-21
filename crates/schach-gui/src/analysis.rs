@@ -1,0 +1,347 @@
+//! Engine-Analyse: steuert die laufende Engine und zeigt ihre Varianten.
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{self, RichText, Ui};
+use schach_core::{Chess, Color, Move, Position, fen_of, parse_uci, play, san_of, uci_of};
+use schach_engine::{Engine, EngineEvent, EngineOption, InfoLine, ScoreBound};
+use schach_game::{Game, NodeId};
+
+use crate::settings::EngineConfig;
+
+/// Was der Benutzer im Analysefenster ausgelöst hat.
+pub enum AnalysisAction {
+    /// Zug in der analysierten Stellung (Knoten) spielen.
+    Play(NodeId, Move),
+    /// Ganze Variante ab der analysierten Stellung in die Partie übernehmen.
+    InsertLine(NodeId, Vec<Move>),
+}
+
+#[derive(Default)]
+pub struct Analysis {
+    engine: Option<Engine>,
+    /// Konfiguration, mit der die laufende Engine gestartet wurde.
+    engine_cfg: Option<EngineConfig>,
+    pub running: bool,
+    /// Angehalten: Engine rechnet nicht, letzte Varianten bleiben sichtbar.
+    pub paused: bool,
+    lines: BTreeMap<u32, InfoLine>,
+    /// Analysierte Stellung: (Partie-Index, Knoten).
+    target: Option<(usize, NodeId)>,
+    last_message: String,
+    pub error: Option<String>,
+}
+
+impl Analysis {
+    /// Optionen der laufenden Engine (für den Optionsdialog).
+    pub fn engine_options(&self, cfg: &EngineConfig) -> Option<Vec<EngineOption>> {
+        self.engine
+            .as_ref()
+            .filter(|_| self.engine_cfg.as_ref().is_some_and(|c| c.path == cfg.path))
+            .map(|e| e.options.clone())
+    }
+
+    /// Pfad der laufenden Engine (`None`, wenn keine gestartet ist).
+    pub fn engine_path(&self) -> Option<&std::path::Path> {
+        self.engine_cfg.as_ref().map(|c| c.path.as_path())
+    }
+
+    /// Analyse starten (startet die Engine bei Bedarf).
+    pub fn start(&mut self, cfg: &EngineConfig, ctx: &egui::Context) {
+        self.error = None;
+        if self.engine_cfg.as_ref() != Some(cfg) {
+            self.engine = None;
+            self.engine_cfg = None;
+            let ctx = ctx.clone();
+            match Engine::start(&cfg.path, move || ctx.request_repaint()) {
+                Ok(mut e) => {
+                    for (k, v) in &cfg.options {
+                        if let Err(err) = e.set_option(k, Some(v)) {
+                            self.error = Some(err.to_string());
+                        }
+                    }
+                    self.engine = Some(e);
+                    self.engine_cfg = Some(cfg.clone());
+                }
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    self.running = false;
+                    return;
+                }
+            }
+        }
+        self.running = true;
+        self.paused = false;
+        self.target = None;
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(e) = &mut self.engine {
+            let _ = e.stop();
+        }
+        self.running = false;
+        self.paused = false;
+        self.lines.clear();
+    }
+
+    /// Rechnen anhalten; Varianten bleiben stehen.
+    pub fn pause(&mut self) {
+        if let Some(e) = &mut self.engine {
+            let _ = e.stop();
+        }
+        self.paused = true;
+    }
+
+    /// Nach einer Pause weiterrechnen (in der dann aktuellen Stellung).
+    pub fn resume(&mut self) {
+        self.paused = false;
+        self.target = None;
+    }
+
+    /// Engine beenden (z. B. wenn ihre Einstellungen geändert wurden).
+    pub fn shutdown(&mut self) {
+        self.engine = None;
+        self.engine_cfg = None;
+        self.running = false;
+        self.paused = false;
+        self.lines.clear();
+    }
+
+    /// Neue Optionen übernehmen: laufende Engine neu konfigurieren.
+    pub fn reconfigure(&mut self, cfg: &EngineConfig, ctx: &egui::Context) {
+        let was_running = self.running;
+        if self.engine_cfg.as_ref().is_some_and(|c| c.path == cfg.path) {
+            self.shutdown();
+            if was_running {
+                self.start(cfg, ctx);
+            }
+        }
+    }
+
+    /// Jeden Frame aufrufen: Ausgaben abholen, bei Stellungswechsel neu analysieren.
+    /// `target`: (Kennung der Partie, Partie) des sichtbaren Bretts; `None`,
+    /// wenn gerade kein Brett angezeigt wird (dann wird nur gelesen).
+    pub fn update(&mut self, target: Option<(usize, &Game)>) {
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
+        for ev in engine.poll() {
+            match ev {
+                EngineEvent::Info(info) if !info.pv.is_empty() || info.score.is_some() => {
+                    // Bei neuer Tiefe veraltete Nebenvarianten entfernen
+                    if info.multipv == 1 {
+                        let depth = info.depth;
+                        self.lines.retain(|&k, l| {
+                            k == 1 || l.depth >= depth.map(|d| d.saturating_sub(1))
+                        });
+                    }
+                    // Zeilen mit Schranke (lowerbound/upperbound) sind Zwischenstände
+                    // mit oft verkürzter Variante: nur nehmen, solange nichts Besseres da ist.
+                    if info.bound != ScoreBound::Exact
+                        && (info.pv.len() <= 1 || self.lines.contains_key(&info.multipv))
+                    {
+                        continue;
+                    }
+                    self.lines.insert(info.multipv, info);
+                }
+                EngineEvent::Message(m) => self.last_message = m,
+                EngineEvent::Terminated => {
+                    self.error = Some("Die Engine hat sich beendet.".into());
+                    self.engine = None;
+                    self.engine_cfg = None;
+                    self.running = false;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if !self.running || self.paused {
+            return;
+        }
+        let Some((game_index, game)) = target else {
+            return;
+        };
+        let want = (game_index, game.current());
+        if self.target != Some(want) {
+            self.lines.clear();
+            self.target = Some(want);
+            if game.current_position().legal_moves().is_empty() {
+                let _ = engine.stop();
+                return;
+            }
+            let start = game.start_position();
+            let start_fen = (start != &Chess::default()).then(|| fen_of(start));
+            let moves: Vec<String> = game
+                .path_to(game.current())
+                .iter()
+                .filter_map(|&n| game.node(n).mv.as_ref().map(uci_of))
+                .collect();
+            if let Err(e) = engine.analyse(start_fen.as_deref(), &moves) {
+                self.error = Some(e.to_string());
+                self.running = false;
+            }
+        }
+    }
+
+    /// Bester Zug der Engine für die angezeigte Stellung (für den Pfeil).
+    pub fn best_move(&self, game: &Game, game_index: usize) -> Option<Move> {
+        let (gi, node) = self.target?;
+        if !self.running || gi != game_index || node != game.current() {
+            return None;
+        }
+        let line = self.lines.get(&1)?;
+        let first = line.pv.first()?;
+        parse_uci(&game.node(node).position, first)
+    }
+
+    /// Analysefenster zeichnen; `color` kennzeichnet die Engine.
+    pub fn show(
+        &self,
+        ui: &mut Ui,
+        game: &Game,
+        game_index: usize,
+        color: egui::Color32,
+    ) -> Option<AnalysisAction> {
+        let mut action = None;
+        if let Some(err) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+        let (_, node) = self.target.filter(|t| t.0 == game_index && self.running)?;
+        if self.paused {
+            let text = if game.current() == node {
+                "Pausiert"
+            } else {
+                "Pausiert – die Varianten gehören zu einer anderen Stellung als der angezeigten"
+            };
+            ui.label(RichText::new(text).weak());
+        }
+        if node >= game.node_count() {
+            return None;
+        }
+        let pos = &game.node(node).position;
+        if pos.legal_moves().is_empty() {
+            ui.label(RichText::new("Partie ist beendet, nichts zu analysieren.").weak());
+            return None;
+        }
+
+        // Kopfzeile: Tiefe, Knoten, Geschwindigkeit
+        if let Some(main) = self.lines.get(&1) {
+            let mut parts = Vec::new();
+            if let Some(d) = main.depth {
+                parts.push(match main.seldepth {
+                    Some(s) => format!("Tiefe {d}/{s}"),
+                    None => format!("Tiefe {d}"),
+                });
+            }
+            if let Some(n) = main.nodes {
+                parts.push(format!("{} Knoten", human(n)));
+            }
+            if let Some(n) = main.nps {
+                parts.push(format!("{}/s", human(n)));
+            }
+            if let Some(t) = main.time_ms {
+                parts.push(format!("{:.1} s", t as f64 / 1000.0));
+            }
+            ui.label(RichText::new(parts.join(" · ")).weak());
+        } else {
+            ui.label(RichText::new("Engine rechnet …").weak());
+        }
+
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for line in self.lines.values() {
+                    let moves = pv_moves(pos, &line.pv);
+                    if moves.is_empty() {
+                        continue;
+                    }
+                    ui.horizontal(|ui| {
+                        // Bewertung immer aus Sicht von Weiß
+                        let score = line.score.map(|s| {
+                            if pos.turn() == Color::Black {
+                                s.negate()
+                            } else {
+                                s
+                            }
+                        });
+                        let mut text = score.map(|s| s.display()).unwrap_or_else(|| "?".into());
+                        if let Some((w, d, l)) = line.wdl {
+                            let (w, l) = if pos.turn() == Color::Black {
+                                (l, w)
+                            } else {
+                                (w, l)
+                            };
+                            text.push_str(&format!(
+                                "  ({:.0}/{:.0}/{:.0}%)",
+                                w as f64 / 10.0,
+                                d as f64 / 10.0,
+                                l as f64 / 10.0
+                            ));
+                        }
+                        ui.add_sized(
+                            [70.0, 18.0],
+                            egui::Label::new(RichText::new(text).monospace().strong().color(color)),
+                        );
+                        if ui
+                            .small_button("▶")
+                            .on_hover_text("Ersten Zug spielen")
+                            .clicked()
+                        {
+                            action = Some(AnalysisAction::Play(node, moves[0]));
+                        }
+                        if ui
+                            .small_button("＋")
+                            .on_hover_text("Variante in die Partie übernehmen")
+                            .clicked()
+                        {
+                            action = Some(AnalysisAction::InsertLine(node, moves.clone()));
+                        }
+                        ui.add(egui::Label::new(pv_text(pos, &moves)).truncate());
+                    });
+                }
+            });
+        if !self.last_message.is_empty() {
+            ui.label(RichText::new(&self.last_message).small().weak());
+        }
+        action
+    }
+}
+
+/// UCI-Züge der Variante in legale Züge umwandeln (bricht beim ersten ungültigen ab).
+fn pv_moves(pos: &Chess, pv: &[String]) -> Vec<Move> {
+    let mut p = pos.clone();
+    let mut out = Vec::new();
+    for u in pv {
+        let Some(m) = parse_uci(&p, u) else { break };
+        p = play(&p, &m);
+        out.push(m);
+    }
+    out
+}
+
+/// Variante in Kurznotation mit Zugnummern.
+fn pv_text(pos: &Chess, moves: &[Move]) -> String {
+    let mut p = pos.clone();
+    let mut s = String::new();
+    for (i, m) in moves.iter().enumerate() {
+        let n = p.fullmoves().get();
+        if p.turn() == Color::White {
+            s.push_str(&format!("{n}. "));
+        } else if i == 0 {
+            s.push_str(&format!("{n}… "));
+        }
+        s.push_str(&san_of(&p, m));
+        s.push(' ');
+        p = play(&p, m);
+    }
+    s
+}
+
+fn human(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1}M", n as f64 / 1e6),
+        _ => format!("{:.1}G", n as f64 / 1e9),
+    }
+}

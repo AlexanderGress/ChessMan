@@ -1,0 +1,13 @@
+[package]
+name = "schach-chessbase"
+description = "ChessBase-Import (CBH-Datenbanken und CBV-Archive, nur lesend)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+schach-formats.workspace = true
+schach-game.workspace = true
+cbvault.workspace = true
+cbvault-format.workspace = true

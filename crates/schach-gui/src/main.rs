@@ -4,6 +4,7 @@
 mod analysis;
 mod app;
 mod board;
+mod branch;
 mod engines;
 mod explorer;
 mod gamelist;

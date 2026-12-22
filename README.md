@@ -46,6 +46,12 @@ Engine-Anbindung (geplant). Rust + egui, läuft unter Windows und Linux.
 - Jeder Zug landet in der Zugfolge der Partie. Ein Zug, der von der
   gespeicherten Fortsetzung abweicht, wird als Variante angelegt.
 - Navigation: ← → Pos1 Ende, oder Züge in der Notation anklicken.
+- Gibt es an einer Stelle mehrere Fortsetzungen, öffnet → ein Auswahlfenster:
+  ↑ ↓ wählen die Variante, → (oder Enter) geht in ihr weiter, ← (oder Esc)
+  schließt das Fenster. Vorausgewählt ist die Hauptfortsetzung.
+- In der Notation steht jede Variante in einem eigenen Absatz; Einrückung,
+  Balken und Farbe zeigen die Ebene. Die Variante, in der man gerade steht,
+  ist hinterlegt.
 - Rechtsklick auf einen Zug in der Notation: Variante hochstufen, ab hier löschen.
 - Kommentar zum aktuellen Zug unten rechts eintragen.
 - Datei-Menü: Datenbank öffnen/anlegen, neue Partie (in der Datenbank des

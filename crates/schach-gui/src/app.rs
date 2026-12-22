@@ -336,7 +336,23 @@ impl App {
 
     /// Datenbank speichern: PGN direkt, sonst (ChessBase, neu) als PGN unter
     /// neuem Namen. Gibt `true` zurück, wenn gespeichert wurde.
+    ///
+    /// Die Engines ruhen solange, sonst öffnet sich der Speichern-Dialog des
+    /// Betriebssystems unter voller CPU-/GPU-Last nur langsam.
     fn save_db(&mut self, id: usize, ask_path: bool) -> bool {
+        self.suspend_analyses(true);
+        let saved = self.save_db_inner(id, ask_path);
+        self.suspend_analyses(false);
+        saved
+    }
+
+    fn suspend_analyses(&mut self, on: bool) {
+        for a in &mut self.analyses {
+            a.set_suspended(on);
+        }
+    }
+
+    fn save_db_inner(&mut self, id: usize, ask_path: bool) -> bool {
         let Some(di) = self.db_index(id) else {
             return false;
         };
@@ -1359,6 +1375,8 @@ impl eframe::App for App {
         self.handle_keys(ui);
         self.fen_dialog(ui);
         self.close_dialog(ui);
+        // Auch während der Rückfrage „Ungespeicherte Änderungen“ ruhen die Engines
+        self.suspend_analyses(self.close_request.is_some());
         let target = board_target_of(&self.tabs, self.active, &self.dbs);
         for a in &mut self.analyses {
             a.update(target);

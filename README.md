@@ -110,6 +110,9 @@ danach in den Einstellungen (`lichess_token`).
 - Leertaste: beide Engines starten, dann abwechselnd pausieren und fortsetzen.
   In der Pause bleiben die letzten Varianten stehen, auch wenn du durch die
   Partie klickst. „Beenden“ hält die Analyse ganz an.
+- Beim Speichern (Strg+S, Menü, Rückfrage beim Schließen) pausieren die
+  Engines von selbst und rechnen danach weiter, auch nach „Abbrechen“. Was du
+  selbst pausiert hattest, bleibt pausiert.
 - Die Engine folgt jeder Stellung, die du auf dem Brett oder in der Notation ansteuerst.
 - „Varianten“ legt fest, wie viele beste Züge gezeigt werden (MultiPV).
 - ▶ spielt den ersten Zug einer Engine-Variante, ＋ übernimmt die ganze

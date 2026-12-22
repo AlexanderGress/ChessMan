@@ -25,6 +25,9 @@ pub struct Analysis {
     pub running: bool,
     /// Angehalten: Engine rechnet nicht, letzte Varianten bleiben sichtbar.
     pub paused: bool,
+    /// Vom Programm vorübergehend angehalten (Speichern). Unabhängig von
+    /// `paused`, damit eine Pause des Benutzers danach bestehen bleibt.
+    suspended: bool,
     lines: BTreeMap<u32, InfoLine>,
     /// Analysierte Stellung: (Partie-Index, Knoten).
     target: Option<(usize, NodeId)>,
@@ -98,6 +101,22 @@ impl Analysis {
         self.target = None;
     }
 
+    /// Für die Dauer des Speicherns anhalten (`true`) und danach weiterrechnen
+    /// (`false`). Wer schon pausiert oder beendet war, bleibt es.
+    pub fn set_suspended(&mut self, on: bool) {
+        if self.suspended == on {
+            return;
+        }
+        self.suspended = on;
+        if on {
+            if let Some(e) = &mut self.engine {
+                let _ = e.stop();
+            }
+        } else if self.running && !self.paused {
+            self.target = None;
+        }
+    }
+
     /// Engine beenden (z. B. wenn ihre Einstellungen geändert wurden).
     pub fn shutdown(&mut self) {
         self.engine = None;
@@ -155,7 +174,7 @@ impl Analysis {
                 _ => {}
             }
         }
-        if !self.running || self.paused {
+        if !self.running || self.paused || self.suspended {
             return;
         }
         let Some((game_index, game)) = target else {
@@ -207,7 +226,7 @@ impl Analysis {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
         let (_, node) = self.target.filter(|t| t.0 == game_index && self.running)?;
-        if self.paused {
+        if self.paused || self.suspended {
             let text = if game.current() == node {
                 "Pausiert"
             } else {
@@ -343,5 +362,71 @@ fn human(n: u64) -> String {
         1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
         1_000_000..1_000_000_000 => format!("{:.1}M", n as f64 / 1e6),
         _ => format!("{:.1}G", n as f64 / 1e9),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Engine aus SCHACH_TEST_ENGINE; ohne sie entfallen die Tests.
+    fn running_analysis(game: &Game) -> Option<Analysis> {
+        let path = std::env::var("SCHACH_TEST_ENGINE").ok()?;
+        let cfg = EngineConfig {
+            path: path.into(),
+            ..Default::default()
+        };
+        let mut a = Analysis::default();
+        a.start(&cfg, &egui::Context::default());
+        assert!(a.error.is_none(), "{:?}", a.error);
+        assert!(wait_for_line(&mut a, game));
+        Some(a)
+    }
+
+    fn wait_for_line(a: &mut Analysis, game: &Game) -> bool {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            a.update(Some((1, game)));
+            if a.searching() && !a.lines.is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    impl Analysis {
+        fn searching(&self) -> bool {
+            self.engine.as_ref().is_some_and(Engine::is_searching)
+        }
+    }
+
+    #[test]
+    fn speichern_haelt_an_und_setzt_fort() {
+        let game = Game::new();
+        let Some(mut a) = running_analysis(&game) else {
+            return;
+        };
+        a.set_suspended(true);
+        a.update(Some((1, &game)));
+        assert!(!a.searching());
+        assert!(!a.lines.is_empty(), "Varianten bleiben sichtbar");
+        a.set_suspended(false);
+        assert!(wait_for_line(&mut a, &game), "rechnet danach weiter");
+    }
+
+    #[test]
+    fn eigene_pause_ueberlebt_speichern() {
+        let game = Game::new();
+        let Some(mut a) = running_analysis(&game) else {
+            return;
+        };
+        a.pause();
+        a.set_suspended(true);
+        a.set_suspended(false);
+        a.update(Some((1, &game)));
+        assert!(a.paused && !a.searching());
+        assert!(a.target.is_some() && !a.lines.is_empty());
     }
 }

@@ -9,6 +9,7 @@ use schach_game::Game;
 
 use crate::analysis::{Analysis, AnalysisAction};
 use crate::board::BoardView;
+use crate::branch::{BranchAction, BranchChooser};
 use crate::engines::{EngineManager, ManagerChange};
 use crate::explorer::{ExplorerAction, ExplorerPanel};
 use crate::gamelist::{GameList, GameListAction};
@@ -42,12 +43,38 @@ struct BoardTab {
     view: BoardView,
     /// Nach Navigation die Notation zum aktuellen Zug scrollen.
     scroll_notation: bool,
+    /// Offenes Auswahlfenster an einer Abzweigung.
+    branch: Option<BranchChooser>,
 }
 
 impl BoardTab {
     fn after_navigation(&mut self) {
         self.view.reset_interaction();
         self.scroll_notation = true;
+        self.branch = None;
+    }
+
+    /// Einen Zug vor. An einer Abzweigung öffnet sich zuerst das
+    /// Auswahlfenster; ist es schon offen, geht es mit der Auswahl weiter.
+    fn step_forward(&mut self, game: &mut Game) {
+        if let Some(id) = self.branch.as_ref().and_then(|c| c.chosen(game)) {
+            game.go_to(id);
+            self.after_navigation();
+            return;
+        }
+        self.branch = BranchChooser::at_current(game);
+        if self.branch.is_some() {
+            self.scroll_notation = true;
+        } else if game.forward() {
+            self.after_navigation();
+        }
+    }
+
+    /// Auswahlfenster verwerfen, wenn es nicht mehr zur Stellung passt.
+    fn drop_stale_branch(&mut self, game: &Game) {
+        if self.branch.as_ref().is_some_and(|c| !c.is_valid(game)) {
+            self.branch = None;
+        }
     }
 }
 
@@ -207,6 +234,7 @@ impl App {
             game,
             view: BoardView::default(),
             scroll_notation: true,
+            branch: None,
         };
         tab.after_navigation();
         // Neue Reiter direkt hinter dem aktuellen einfügen
@@ -561,15 +589,56 @@ impl App {
         // Tasten hier abfangen, damit sie nicht zusätzlich einen fokussierten
         // Knopf auslösen oder den Fokus verschieben.
         let none = egui::Modifiers::NONE;
+        let branch_open = match self.board_parts() {
+            Some((b, d)) => {
+                b.drop_stale_branch(&d.games[b.game]);
+                b.branch.is_some()
+            }
+            None => false,
+        };
+        if branch_open {
+            // Sonst wandert mit ↑/↓ auch der Tastaturfokus
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+        }
         let (space, left, right, home, end) = ui.input_mut(|i| {
+            // Gehaltene Taste: am Auswahlfenster anhalten statt hindurchlaufen
+            let held = branch_open
+                && !i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::ArrowRight,
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        }
+                    )
+                });
             (
                 i.consume_key(none, Key::Space),
                 i.consume_key(none, Key::ArrowLeft),
-                i.consume_key(none, Key::ArrowRight),
+                i.consume_key(none, Key::ArrowRight) && !held,
                 i.consume_key(none, Key::Home),
                 i.consume_key(none, Key::End),
             )
         });
+        // Diese Tasten gehören nur bei offenem Auswahlfenster der Navigation
+        let (up, down, enter, escape) = if branch_open {
+            ui.input_mut(|i| {
+                (
+                    i.consume_key(none, Key::ArrowUp),
+                    i.consume_key(none, Key::ArrowDown),
+                    i.consume_key(none, Key::Enter),
+                    i.consume_key(none, Key::Escape),
+                )
+            })
+        } else {
+            (false, false, false, false)
+        };
         if space {
             self.toggle_analysis(ui.ctx());
         }
@@ -577,14 +646,28 @@ impl App {
             return;
         };
         let g = &mut d.games[b.game];
-        let moved = (left && g.back()) | (right && g.forward());
+        if let Some(c) = &mut b.branch {
+            if up {
+                c.select_previous(g);
+            }
+            if down {
+                c.select_next(g);
+            }
+        }
+        if right || enter {
+            b.step_forward(g);
+        } else if branch_open && (left || escape) {
+            b.branch = None;
+        } else if left && g.back() {
+            b.after_navigation();
+        }
         if home {
             g.go_start();
         }
         if end {
             g.go_end();
         }
-        if moved || home || end {
+        if home || end {
             b.after_navigation();
         }
     }
@@ -632,7 +715,7 @@ impl App {
                 nav |= g.back();
             }
             if ui.button("▶").on_hover_text("Vor (→)").clicked() {
-                nav |= g.forward();
+                b.step_forward(g);
             }
             if ui.button("⏭").on_hover_text("Ende (Ende)").clicked() {
                 g.go_end();
@@ -656,13 +739,14 @@ impl App {
 
         let avail = ui.available_height();
         let comment_height = 90.0;
-        egui::ScrollArea::vertical()
+        let notation = egui::ScrollArea::vertical()
             .id_salt("notation")
             .max_height((avail - comment_height - 30.0).max(100.0))
             .auto_shrink(false)
             .show(ui, |ui| {
                 let scroll = std::mem::take(&mut b.scroll_notation);
-                if let Some(action) = notation::show(ui, &d.games[b.game], scroll) {
+                let out = notation::show(ui, &d.games[b.game], scroll);
+                if let Some(action) = out.action {
                     let g = &mut d.games[b.game];
                     match action {
                         NotationAction::GoTo(id) => g.go_to(id),
@@ -674,7 +758,23 @@ impl App {
                     }
                     b.view.reset_interaction();
                 }
+                out.current_rect
             });
+        let g = &mut d.games[b.game];
+        b.drop_stale_branch(g);
+        if let Some(chooser) = &mut b.branch {
+            // Ist der aktuelle Zug weggescrollt, bleibt das Fenster am Rand
+            let anchor = notation.inner_rect.clamp(notation.inner.left_bottom());
+            let anchor = egui::Rect::from_min_size(anchor, egui::Vec2::ZERO);
+            match chooser.show(ui, g, anchor) {
+                None => {}
+                Some(BranchAction::Choose(id)) => {
+                    g.go_to(id);
+                    b.after_navigation();
+                }
+                Some(BranchAction::Close) => b.branch = None,
+            }
+        }
         ui.separator();
 
         // Kommentar zum aktuellen Zug

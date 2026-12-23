@@ -994,6 +994,9 @@ impl App {
     }
 
     fn engine_panel(&mut self, ui: &mut Ui) {
+        // Das Panel übernimmt sonst die Höhe seines Inhalts und springt, wenn
+        // beim Navigieren kurz weniger Varianten da sind.
+        ui.set_min_height(ui.available_height());
         ui.horizontal(|ui| {
             let label = if !self.any_running() {
                 "▶ Analyse starten"

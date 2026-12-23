@@ -1,6 +1,7 @@
 //! Engine-Analyse: steuert die laufende Engine und zeigt ihre Varianten.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 use schach_core::{Chess, Color, Move, Position, fen_of, parse_uci, play, san_of, uci_of};
@@ -17,6 +18,19 @@ pub enum AnalysisAction {
     InsertLine(NodeId, Vec<Move>),
 }
 
+/// So lange bleiben die Varianten der vorigen Stellung nach einem
+/// Stellungswechsel unverändert stehen, danach werden sie abgeblendet.
+const STALE_GRACE: Duration = Duration::from_millis(250);
+
+/// Varianten der zuvor analysierten Stellung. Sie überbrücken die Zeit bis zur
+/// ersten Ausgabe zur neuen Stellung, damit die Anzeige beim Navigieren nicht
+/// flackert.
+struct StaleLines {
+    pos: Chess,
+    lines: BTreeMap<u32, InfoLine>,
+    since: Instant,
+}
+
 #[derive(Default)]
 pub struct Analysis {
     engine: Option<Engine>,
@@ -31,6 +45,8 @@ pub struct Analysis {
     lines: BTreeMap<u32, InfoLine>,
     /// Analysierte Stellung: (Partie-Index, Knoten).
     target: Option<(usize, NodeId)>,
+    /// Vorige Varianten; angezeigt, solange `lines` leer ist.
+    stale: Option<StaleLines>,
     last_message: String,
     pub error: Option<String>,
 }
@@ -84,7 +100,12 @@ impl Analysis {
         }
         self.running = false;
         self.paused = false;
+        self.clear_lines();
+    }
+
+    fn clear_lines(&mut self) {
         self.lines.clear();
+        self.stale = None;
     }
 
     /// Rechnen anhalten; Varianten bleiben stehen.
@@ -92,6 +113,7 @@ impl Analysis {
         if let Some(e) = &mut self.engine {
             let _ = e.stop();
         }
+        self.stale = None;
         self.paused = true;
     }
 
@@ -127,7 +149,7 @@ impl Analysis {
             let _ = e.stop();
         }
         self.target = None;
-        self.lines.clear();
+        self.clear_lines();
     }
 
     /// Engine-Prozess beenden (z. B. wenn ihre Einstellungen geändert wurden
@@ -137,7 +159,7 @@ impl Analysis {
         self.engine_cfg = None;
         self.running = false;
         self.paused = false;
-        self.lines.clear();
+        self.clear_lines();
     }
 
     /// Neue Optionen übernehmen: laufende Engine neu konfigurieren.
@@ -196,9 +218,24 @@ impl Analysis {
         };
         let want = (game_index, game.current());
         if self.target != Some(want) {
-            self.lines.clear();
+            let lines = std::mem::take(&mut self.lines);
+            match self.target {
+                Some((i, node)) if i == game_index && node < game.node_count() => {
+                    // Beim schnellen Blättern ist `lines` oft noch leer: dann
+                    // bleiben die zuletzt gezeigten Varianten stehen.
+                    if !lines.is_empty() {
+                        self.stale = Some(StaleLines {
+                            pos: game.node(node).position.clone(),
+                            lines,
+                            since: Instant::now(),
+                        });
+                    }
+                }
+                _ => self.stale = None,
+            }
             self.target = Some(want);
             if game.current_position().legal_moves().is_empty() {
+                self.stale = None;
                 let _ = engine.stop();
                 return;
             }
@@ -257,8 +294,20 @@ impl Analysis {
             return None;
         }
 
+        // Bis zur ersten Ausgabe zur neuen Stellung die vorigen Varianten zeigen
+        let stale = self.stale.as_ref().filter(|_| self.lines.is_empty());
+        let (pos, lines) = stale.map_or((pos, &self.lines), |s| (&s.pos, &s.lines));
+        let mut dimmed = false;
+        if let Some(s) = stale {
+            let age = s.since.elapsed();
+            dimmed = age >= STALE_GRACE;
+            if !dimmed {
+                ui.ctx().request_repaint_after(STALE_GRACE - age);
+            }
+        }
+
         // Kopfzeile: Tiefe, Knoten, Geschwindigkeit
-        if let Some(main) = self.lines.get(&1) {
+        if let Some(main) = lines.get(&1).filter(|_| !dimmed) {
             let mut parts = Vec::new();
             if let Some(d) = main.depth {
                 parts.push(match main.seldepth {
@@ -283,7 +332,10 @@ impl Analysis {
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                for line in self.lines.values() {
+                if dimmed {
+                    ui.disable();
+                }
+                for line in lines.values() {
                     let moves = pv_moves(pos, &line.pv);
                     if moves.is_empty() {
                         continue;
@@ -332,11 +384,12 @@ impl Analysis {
                         ui.add(egui::Label::new(pv_text(pos, &moves)).truncate());
                     });
                 }
+                if !self.last_message.is_empty() {
+                    ui.label(RichText::new(&self.last_message).small().weak());
+                }
             });
-        if !self.last_message.is_empty() {
-            ui.label(RichText::new(&self.last_message).small().weak());
-        }
-        action
+        // Vorige Varianten gehören nicht zur angezeigten Stellung: nicht anklickbar
+        action.filter(|_| stale.is_none())
     }
 }
 
@@ -382,7 +435,6 @@ fn human(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     /// Engine aus SCHACH_TEST_ENGINE; ohne sie entfallen die Tests.
     fn running_analysis(game: &Game) -> Option<Analysis> {
@@ -428,6 +480,27 @@ mod tests {
         assert!(!a.lines.is_empty(), "Varianten bleiben sichtbar");
         a.set_suspended(false);
         assert!(wait_for_line(&mut a, &game), "rechnet danach weiter");
+    }
+
+    #[test]
+    fn varianten_bleiben_beim_navigieren_stehen() {
+        let mut game = Game::new();
+        let Some(mut a) = running_analysis(&game) else {
+            return;
+        };
+        let start = game.current_position().clone();
+        let mv = parse_uci(&start, "e2e4").unwrap();
+        game.play(&mv);
+        a.update(Some((1, &game)));
+        assert!(a.lines.is_empty());
+        let stale = a.stale.as_ref().expect("vorige Varianten");
+        assert!(!stale.lines.is_empty() && stale.pos == start);
+        assert!(a.best_move(&game, 1).is_none(), "kein veralteter Pfeil");
+        assert!(wait_for_line(&mut a, &game));
+
+        // Andere Partie: nichts von der vorigen zeigen
+        a.update(Some((2, &game)));
+        assert!(a.lines.is_empty() && a.stale.is_none());
     }
 
     #[test]

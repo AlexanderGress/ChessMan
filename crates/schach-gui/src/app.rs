@@ -111,7 +111,20 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let mut app = Self {
+        let mut app = Self::with_settings(Settings::load());
+        // Datei von der Kommandozeile (auch „Öffnen mit“ unter Windows)
+        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
+            if path.is_dir() {
+                app.add_folder(&path);
+            } else {
+                app.open_database(path);
+            }
+        }
+        app
+    }
+
+    fn with_settings(settings: Settings) -> Self {
+        Self {
             dbs: Vec::new(),
             tabs: vec![Tab {
                 id: 0,
@@ -124,21 +137,12 @@ impl App {
             fen_dialog: None,
             close_request: None,
             quit_confirmed: false,
-            settings: Settings::load(),
+            settings,
             analyses: Default::default(),
             engine_manager: EngineManager::default(),
             updater: Updater::default(),
             explorer: ExplorerPanel::default(),
-        };
-        // Datei von der Kommandozeile (auch „Öffnen mit“ unter Windows)
-        if let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) {
-            if path.is_dir() {
-                app.add_folder(&path);
-            } else {
-                app.open_database(path);
-            }
         }
-        app
     }
 
     fn new_id(&mut self) -> usize {
@@ -469,12 +473,13 @@ impl App {
     }
 
     /// Reiter schließen; `discard`: die dabei verwaiste Datenbank verwerfen.
+    /// Mit dem letzten Brett enden auch die Engines.
     fn close_tab(&mut self, tab: usize, discard: bool) {
         if matches!(self.tabs[tab].kind, TabKind::Organizer) {
             return;
         }
         let orphan = self.orphaned_by_close(tab);
-        self.tabs.remove(tab);
+        let closed = self.tabs.remove(tab);
         if self.active >= tab && self.active > 0 {
             self.active -= 1;
         }
@@ -482,6 +487,19 @@ impl App {
             self.dbs.retain(|d| d.id != db);
         }
         self.unload_unused();
+        if matches!(closed.kind, TabKind::Board(_)) {
+            let boards_left = self
+                .tabs
+                .iter()
+                .any(|t| matches!(t.kind, TabKind::Board(_)));
+            for a in &mut self.analyses {
+                if boards_left {
+                    a.game_closed(closed.id);
+                } else {
+                    a.shutdown();
+                }
+            }
+        }
     }
 
     fn tab_title(&self, tab: &Tab) -> String {
@@ -1567,4 +1585,82 @@ fn mark_color(m: graphics::Mark) -> egui::Color32 {
 
 fn color32([r, g, b]: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::EngineConfig;
+    use std::time::{Duration, Instant};
+
+    /// App mit `boards` Brett-Reitern (Reiter 1, 2, …) und laufender Engine auf
+    /// dem letzten. Engine aus SCHACH_TEST_ENGINE; ohne sie entfallen die Tests.
+    fn app_with_engine(boards: usize) -> Option<App> {
+        let path = std::env::var("SCHACH_TEST_ENGINE").ok()?;
+        let mut app = App::with_settings(Settings::default());
+        for _ in 0..boards {
+            app.add_game(Game::new());
+        }
+        assert_eq!(app.tabs.len(), boards + 1);
+        let cfg = EngineConfig {
+            path: path.into(),
+            ..Default::default()
+        };
+        app.analyses[0].start(&cfg, &egui::Context::default());
+        update(&mut app);
+        assert!(app.analyses[0].searching());
+        Some(app)
+    }
+
+    fn update(app: &mut App) {
+        let target = board_target_of(&app.tabs, app.active, &app.dbs);
+        app.analyses[0].update(target);
+    }
+
+    #[test]
+    fn letztes_brett_beendet_engine() {
+        let Some(mut app) = app_with_engine(1) else {
+            return;
+        };
+        app.close_tab(1, true);
+        assert!(app.analyses[0].engine_path().is_none());
+        assert!(!app.any_running());
+    }
+
+    #[test]
+    fn engine_folgt_verbleibendem_brett() {
+        let Some(mut app) = app_with_engine(2) else {
+            return;
+        };
+        app.close_tab(2, true);
+        assert!(
+            !app.analyses[0].searching(),
+            "alte Partie nicht weiterrechnen"
+        );
+        // Solange nur die Datenbankübersicht zu sehen ist, ruht die Engine
+        app.active = 0;
+        update(&mut app);
+        assert!(!app.analyses[0].searching());
+        app.active = 1;
+        update(&mut app);
+        assert!(app.analyses[0].searching(), "weiter mit der anderen Partie");
+        let end = Instant::now() + Duration::from_secs(10);
+        while app.analyses[0]
+            .best_move(app.board_game().unwrap(), app.tabs[1].id)
+            .is_none()
+        {
+            assert!(Instant::now() < end, "keine Variante zur anderen Partie");
+            std::thread::sleep(Duration::from_millis(10));
+            update(&mut app);
+        }
+    }
+
+    #[test]
+    fn anderes_brett_schliessen_stoert_analyse_nicht() {
+        let Some(mut app) = app_with_engine(2) else {
+            return;
+        };
+        app.close_tab(1, true);
+        assert!(app.analyses[0].searching());
+    }
 }

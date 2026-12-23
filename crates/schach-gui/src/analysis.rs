@@ -117,7 +117,21 @@ impl Analysis {
         }
     }
 
-    /// Engine beenden (z. B. wenn ihre Einstellungen geändert wurden).
+    /// Das Brett mit dieser Kennung wurde geschlossen: nicht weiter daran
+    /// rechnen. Die Engine bleibt bereit und folgt dem nächsten sichtbaren Brett.
+    pub fn game_closed(&mut self, id: usize) {
+        if self.target.is_none_or(|t| t.0 != id) {
+            return;
+        }
+        if let Some(e) = &mut self.engine {
+            let _ = e.stop();
+        }
+        self.target = None;
+        self.lines.clear();
+    }
+
+    /// Engine-Prozess beenden (z. B. wenn ihre Einstellungen geändert wurden
+    /// oder das letzte Brett geschlossen wird).
     pub fn shutdown(&mut self) {
         self.engine = None;
         self.engine_cfg = None;
@@ -397,7 +411,7 @@ mod tests {
     }
 
     impl Analysis {
-        fn searching(&self) -> bool {
+        pub fn searching(&self) -> bool {
             self.engine.as_ref().is_some_and(Engine::is_searching)
         }
     }

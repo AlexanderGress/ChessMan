@@ -113,6 +113,8 @@ danach in den Einstellungen (`lichess_token`).
 - Beim Speichern (Strg+S, Menü, Rückfrage beim Schließen) pausieren die
   Engines von selbst und rechnen danach weiter, auch nach „Abbrechen“. Was du
   selbst pausiert hattest, bleibt pausiert.
+- Schließt du den letzten Brett-Reiter, werden die Engines beendet. Ist noch
+  eine andere Partie offen, rechnen sie dort weiter, sobald sie zu sehen ist.
 - Die Engine folgt jeder Stellung, die du auf dem Brett oder in der Notation ansteuerst.
 - „Varianten“ legt fest, wie viele beste Züge gezeigt werden (MultiPV).
 - ▶ spielt den ersten Zug einer Engine-Variante, ＋ übernimmt die ganze
